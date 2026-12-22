@@ -187,14 +187,20 @@ html, body {
   height: 100%;
   cursor: grab;
   touch-action: none;
+  -webkit-user-select: none;
   position: relative;
 }
 #map-wrapper.dragging { cursor: grabbing; }
+#map-wrapper.pinching .country-feat,
+#map-wrapper.pinching .map-ball-group {
+  pointer-events: none;
+}
 
 #world-svg {
   width: 100%;
   height: 100%;
   display: block;
+  touch-action: none;
 }
 
 /* 地图国家路径样式 */
@@ -450,8 +456,22 @@ html, body {
   bottom: 18px;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 6px;
   z-index: 20;
+}
+.zoom-level {
+  min-width: 40px;
+  padding: 3px 6px;
+  font-size: 11px;
+  font-weight: 900;
+  text-align: center;
+  background: rgba(255, 253, 247, 0.92);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 1.5px 1.5px 0 var(--ink);
+  color: var(--ink);
+  pointer-events: none;
 }
 .zoom-btn {
   width: 40px;
@@ -463,6 +483,7 @@ html, body {
   border-radius: 12px;
   box-shadow: var(--shadow-comic-sm);
   cursor: pointer;
+  touch-action: manipulation;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -470,6 +491,29 @@ html, body {
 }
 .zoom-btn:hover { background: var(--paper-warm); }
 .zoom-btn:active { transform: translate(1.5px, 1.5px); box-shadow: 1px 1px 0 var(--ink); }
+
+.zoom-toast {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-6px) scale(0.92);
+  padding: 5px 14px;
+  font-size: 13px;
+  font-weight: 900;
+  background: rgba(255, 253, 247, 0.95);
+  border: 2.5px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: var(--shadow-comic-sm);
+  color: var(--ink);
+  pointer-events: none;
+  z-index: 32;
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.zoom-toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0) scale(1);
+}
 
 /* 鼠标悬停气泡提示 */
 .map-tooltip {
@@ -1089,7 +1133,29 @@ html, body {
   z-index: 70;
 }
 
-/* ==================== 响应式适配 ==================== */
+/* ==================== 响应式与触屏平板适配 ==================== */
+@media (pointer: coarse) {
+  .zoom-controls {
+    right: 18px;
+    bottom: 20px;
+    gap: 8px;
+  }
+  .zoom-btn {
+    width: 48px;
+    height: 48px;
+    font-size: 20px;
+    border-radius: 14px;
+  }
+  .zoom-level {
+    min-width: 48px;
+    font-size: 12px;
+    padding: 4px 8px;
+  }
+  .mode-btn, .chip, .toggle-chip, .btn, .icon-btn, .close-btn {
+    touch-action: manipulation;
+  }
+}
+
 @media (max-width: 820px) {
   .brand-title span { display: none; }
   .brand-title h1 { font-size: 15px; }
@@ -1279,8 +1345,12 @@ html, body {
       </div>
     </aside>
 
+    <!-- 缩放倍数轻提示（触屏双指缩放时浮现） -->
+    <div class="zoom-toast" id="zoom-toast" aria-hidden="true">1.0×</div>
+
     <!-- 地图缩放控制 -->
     <div class="zoom-controls">
+      <div class="zoom-level" id="zoom-level" title="当前缩放倍数">1.0×</div>
       <button class="zoom-btn" id="zoom-in" title="放大">＋</button>
       <button class="zoom-btn" id="zoom-out" title="缩小">－</button>
       <button class="zoom-btn" id="zoom-reset" title="重置世界全图">🌍</button>
@@ -2643,6 +2713,9 @@ window.SoundFX = (function () {
   const PBR = window.PolandballRenderer;
   const SFX = window.SoundFX;
 
+  const MIN_ZOOM = 0.95;
+  const MAX_ZOOM = 7.5;
+
   // ==================== 状态管理 ====================
   const state = {
     mode: 'explore', // 'explore' | 'find' | 'quiz'
@@ -2658,6 +2731,7 @@ window.SoundFX = (function () {
     cam: { x: 0, y: 0, k: 1 },
     targetCam: null,
     isDragging: false,
+    isPinching: false,
     dragMoved: false,
     dragStart: { x: 0, y: 0, camX: 0, camY: 0 },
 
@@ -2772,7 +2846,9 @@ window.SoundFX = (function () {
     rsAcc: document.getElementById('rs-acc'),
     rsCombo: document.getElementById('rs-combo'),
 
-    confettiCanvas: document.getElementById('confetti-canvas')
+    confettiCanvas: document.getElementById('confetti-canvas'),
+    zoomLevel: document.getElementById('zoom-level'),
+    zoomToast: document.getElementById('zoom-toast')
   };
 
   // SVG 元素缓存
@@ -2911,9 +2987,9 @@ window.SoundFX = (function () {
       if (isFeat) {
         p.dataset.id = item.id;
         if (state.discovered.has(item.id)) p.classList.add('discovered');
-        p.addEventListener('mouseenter', e => onCountryHover(item.id, e));
-        p.addEventListener('mousemove', e => moveTooltip(e));
-        p.addEventListener('mouseleave', () => onCountryLeave(item.id));
+        p.addEventListener('pointerenter', e => onCountryHover(item.id, e));
+        p.addEventListener('pointermove', e => moveTooltip(e));
+        p.addEventListener('pointerleave', () => onCountryLeave(item.id));
         p.addEventListener('click', () => {
           if (state.dragMoved) return;
           onCountryClick(item.id);
@@ -2957,9 +3033,9 @@ window.SoundFX = (function () {
       inner.appendChild(nick);
 
       g.appendChild(inner);
-      g.addEventListener('mouseenter', e => onCountryHover(c.id, e));
-      g.addEventListener('mousemove', e => moveTooltip(e));
-      g.addEventListener('mouseleave', () => onCountryLeave(c.id));
+      g.addEventListener('pointerenter', e => onCountryHover(c.id, e));
+      g.addEventListener('pointermove', e => moveTooltip(e));
+      g.addEventListener('pointerleave', () => onCountryLeave(c.id));
       g.addEventListener('click', ev => {
         ev.stopPropagation();
         if (state.dragMoved) return;
@@ -2973,6 +3049,25 @@ window.SoundFX = (function () {
     applyCamera();
   }
 
+  let camRenderRaf = null;
+  let zoomToastTimer = null;
+
+  function showZoomToast(k = state.cam.k) {
+    if (!el.zoomToast) return;
+    el.zoomToast.textContent = `🔍 ${k.toFixed(1)}×`;
+    el.zoomToast.classList.add('show');
+    clearTimeout(zoomToastTimer);
+    zoomToastTimer = setTimeout(() => {
+      el.zoomToast.classList.remove('show');
+    }, 750);
+  }
+
+  function updateZoomUI(showToast = false) {
+    const label = `${state.cam.k.toFixed(1)}×`;
+    if (el.zoomLevel) el.zoomLevel.textContent = label;
+    if (showToast) showZoomToast(state.cam.k);
+  }
+
   function applyCamera() {
     const { x, y, k } = state.cam;
     el.viewport.setAttribute('transform', `translate(${x.toFixed(2)}, ${y.toFixed(2)}) scale(${k.toFixed(4)})`);
@@ -2984,10 +3079,19 @@ window.SoundFX = (function () {
       if (!g) return;
       g.setAttribute('transform', `translate(${c._px.toFixed(2)}, ${c._py.toFixed(2)}) scale(${ballScale.toFixed(3)})`);
     });
+    updateZoomUI(false);
+  }
+
+  function scheduleCameraApply() {
+    if (camRenderRaf) return;
+    camRenderRaf = requestAnimationFrame(() => {
+      camRenderRaf = null;
+      applyCamera();
+    });
   }
 
   function clampCamera(cam) {
-    cam.k = Math.max(0.95, Math.min(7.5, cam.k));
+    cam.k = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cam.k));
     const maxOffsetX = 1000 * (cam.k - 0.65);
     const maxOffsetY = 500 * (cam.k - 0.55);
     cam.x = Math.max(-maxOffsetX, Math.min(350, cam.x));
@@ -3043,9 +3147,15 @@ window.SoundFX = (function () {
     camAnimId = requestAnimationFrame(step);
   }
 
-  // 指针拖拽 & 滚轮缩放
+  // 指针拖拽、滚轮缩放 & 平板双指捏合缩放
   function setupMapControls() {
     const wrap = el.mapWrapper;
+    const activePointers = new Map();
+    let pinchState = null;
+    let gestureHadPinch = false;
+    let dragStartClient = { x: 0, y: 0 };
+    let dragResetTimer = null;
+    let lastTap = { time: 0, x: 0, y: 0 };
 
     function clientToSvg(clientX, clientY) {
       const pt = el.svg.createSVGPoint();
@@ -3055,34 +3165,198 @@ window.SoundFX = (function () {
       return ctm ? pt.matrixTransform(ctm.inverse()) : { x: 500, y: 250 };
     }
 
-    wrap.addEventListener('pointerdown', e => {
-      if (e.button !== 0) return;
+    function beginDragFromPointer(p) {
+      const pt = clientToSvg(p.x, p.y);
       state.isDragging = true;
-      state.dragMoved = false;
-      state.targetCam = null;
-      const pt = clientToSvg(e.clientX, e.clientY);
       state.dragStart = { x: pt.x, y: pt.y, camX: state.cam.x, camY: state.cam.y };
+      dragStartClient = { x: p.x, y: p.y };
       wrap.classList.add('dragging');
+    }
+
+    function beginPinch() {
+      const entries = [...activePointers.entries()];
+      if (entries.length < 2) return;
+      const [id1, p1] = entries[0];
+      const [id2, p2] = entries[1];
+      const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      if (dist < 1) return;
+
+      const midSvg = clientToSvg((p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+      const startK = state.cam.k;
+      pinchState = {
+        id1,
+        id2,
+        startDist: dist,
+        startK,
+        anchorWorldX: (midSvg.x - state.cam.x) / startK,
+        anchorWorldY: (midSvg.y - state.cam.y) / startK
+      };
+      state.isPinching = true;
+      state.isDragging = true;
+      state.dragMoved = true;
+      gestureHadPinch = true;
+      el.tooltip.classList.remove('visible');
+      wrap.classList.add('pinching', 'dragging');
+    }
+
+    function resetAllPointers() {
+      activePointers.clear();
+      pinchState = null;
+      state.isPinching = false;
+      state.isDragging = false;
+      wrap.classList.remove('dragging', 'pinching');
+      clearTimeout(dragResetTimer);
+      state.dragMoved = false;
+      gestureHadPinch = false;
+    }
+
+    function handlePointerEnd(e) {
+      if (!activePointers.has(e.pointerId)) return;
+      const endedPointer = activePointers.get(e.pointerId);
+      const wasQuickSingleTouch =
+        e.type === 'pointerup' &&
+        endedPointer.type === 'touch' &&
+        activePointers.size === 1 &&
+        !state.dragMoved &&
+        !gestureHadPinch;
+
+      activePointers.delete(e.pointerId);
+
+      if (activePointers.size >= 2) {
+        beginPinch();
+        return;
+      }
+
+      if (activePointers.size === 1) {
+        // 双指松开其中一指时，无缝切换回剩余手指的单指平移，不跳屏也不误触国家
+        pinchState = null;
+        state.isPinching = false;
+        wrap.classList.remove('pinching');
+        const remaining = [...activePointers.values()][0];
+        beginDragFromPointer(remaining);
+        state.dragMoved = true;
+        return;
+      }
+
+      // 所有手指/指针都已抬起
+      pinchState = null;
+      state.isPinching = false;
+      state.isDragging = false;
+      wrap.classList.remove('dragging', 'pinching');
+
+      if (wasQuickSingleTouch) {
+        // 空白海域/背景国家双击缩放（不干扰点选功能国家与寻球作答）
+        const isBackground =
+          !e.target.closest('.country-feat') && !e.target.closest('.map-ball-group');
+        if (isBackground) {
+          const now = Date.now();
+          const tapDist = Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y);
+          if (now - lastTap.time < 300 && tapDist < 34) {
+            lastTap = { time: 0, x: 0, y: 0 };
+            const pt = clientToSvg(e.clientX, e.clientY);
+            if (state.cam.k >= 5.2) {
+              resetCamera();
+              showZoomToast(1);
+            } else {
+              const targetK = Math.min(MAX_ZOOM, state.cam.k * 1.85);
+              const worldX = (pt.x - state.cam.x) / state.cam.k;
+              const worldY = (pt.y - state.cam.y) / state.cam.k;
+              state.targetCam = clampCamera({
+                x: pt.x - worldX * targetK,
+                y: pt.y - worldY * targetK,
+                k: targetK
+              });
+              requestCameraAnim();
+              showZoomToast(targetK);
+            }
+            return;
+          }
+          lastTap = { time: now, x: e.clientX, y: e.clientY };
+        }
+      }
+
+      if (state.dragMoved || gestureHadPinch) {
+        state.dragMoved = true;
+        clearTimeout(dragResetTimer);
+        dragResetTimer = setTimeout(() => {
+          state.dragMoved = false;
+          gestureHadPinch = false;
+        }, 100);
+      }
+    }
+
+    wrap.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      clearTimeout(dragResetTimer);
+      state.targetCam = null;
+
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+
+      if (activePointers.size === 1) {
+        state.dragMoved = false;
+        gestureHadPinch = false;
+        beginDragFromPointer({ x: e.clientX, y: e.clientY });
+      } else if (activePointers.size === 2) {
+        beginPinch();
+      }
     });
 
     window.addEventListener('pointermove', e => {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+
+      if (activePointers.size >= 2) {
+        if (!pinchState || !activePointers.has(pinchState.id1) || !activePointers.has(pinchState.id2)) {
+          beginPinch();
+        }
+        if (!pinchState) return;
+        const p1 = activePointers.get(pinchState.id1);
+        const p2 = activePointers.get(pinchState.id2);
+        const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        if (dist < 1) return;
+
+        const midSvg = clientToSvg((p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+        const newK = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pinchState.startK * (dist / pinchState.startDist)));
+        state.cam.k = newK;
+        state.cam.x = midSvg.x - pinchState.anchorWorldX * newK;
+        state.cam.y = midSvg.y - pinchState.anchorWorldY * newK;
+        clampCamera(state.cam);
+        scheduleCameraApply();
+        updateZoomUI(true);
+        return;
+      }
+
       if (!state.isDragging) return;
+      const threshold = e.pointerType === 'touch' ? 8 : 4;
+      if (Math.hypot(e.clientX - dragStartClient.x, e.clientY - dragStartClient.y) > threshold) {
+        state.dragMoved = true;
+        el.tooltip.classList.remove('visible');
+      }
+      if (!state.dragMoved) return;
+
       const pt = clientToSvg(e.clientX, e.clientY);
       const dx = pt.x - state.dragStart.x;
       const dy = pt.y - state.dragStart.y;
-      if (Math.hypot(dx, dy) > 3) state.dragMoved = true;
       state.cam.x = state.dragStart.camX + dx;
       state.cam.y = state.dragStart.camY + dy;
       clampCamera(state.cam);
-      applyCamera();
+      scheduleCameraApply();
     });
 
-    window.addEventListener('pointerup', () => {
-      if (!state.isDragging) return;
-      state.isDragging = false;
-      wrap.classList.remove('dragging');
-      setTimeout(() => { state.dragMoved = false; }, 30);
+    window.addEventListener('pointerup', handlePointerEnd);
+    window.addEventListener('pointercancel', handlePointerEnd);
+    window.addEventListener('blur', resetAllPointers);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) resetAllPointers();
     });
+
+    // 额外拦截 iPadOS/Safari 原生双指手势，防止整页被浏览器缩放
+    ['gesturestart', 'gesturechange', 'gestureend'].forEach(evt => {
+      wrap.addEventListener(evt, e => e.preventDefault(), { passive: false });
+    });
+    wrap.addEventListener('touchmove', e => {
+      if (e.touches.length >= 2) e.preventDefault();
+    }, { passive: false });
 
     wrap.addEventListener('wheel', e => {
       e.preventDefault();
@@ -3090,19 +3364,20 @@ window.SoundFX = (function () {
       const pt = clientToSvg(e.clientX, e.clientY);
       const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
       const oldK = state.cam.k;
-      const newK = Math.max(0.95, Math.min(7.5, oldK * factor));
+      const newK = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, oldK * factor));
       const worldX = (pt.x - state.cam.x) / oldK;
       const worldY = (pt.y - state.cam.y) / oldK;
       state.cam.k = newK;
       state.cam.x = pt.x - worldX * newK;
       state.cam.y = pt.y - worldY * newK;
       clampCamera(state.cam);
-      applyCamera();
+      scheduleCameraApply();
+      updateZoomUI(true);
     }, { passive: false });
 
     document.getElementById('zoom-in').addEventListener('click', () => {
       SFX.click();
-      const newK = Math.min(7.5, state.cam.k * 1.38);
+      const newK = Math.min(MAX_ZOOM, state.cam.k * 1.38);
       const cx = (500 - state.cam.x) / state.cam.k;
       const cy = (250 - state.cam.y) / state.cam.k;
       flyToPoint(cx, cy, newK);
@@ -3154,6 +3429,7 @@ window.SoundFX = (function () {
   }
 
   function onCountryHover(id, e) {
+    if (state.isPinching || state.dragMoved || e?.pointerType === 'touch') return;
     const c = BY_ID[id];
     if (!c) return;
     if (pathElMap[id]) pathElMap[id].classList.add('hovered');
@@ -3183,7 +3459,7 @@ window.SoundFX = (function () {
   }
 
   function moveTooltip(e) {
-    if (!el.tooltip.classList.contains('visible')) return;
+    if (e?.pointerType === 'touch' || state.isPinching || !el.tooltip.classList.contains('visible')) return;
     el.tooltip.style.left = `${Math.max(125, Math.min(window.innerWidth - 125, e.clientX))}px`;
     el.tooltip.style.top = `${Math.max(100, e.clientY)}px`;
   }
